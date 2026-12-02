@@ -107,7 +107,7 @@ int main(int argc, char *argv[]) {
     #pragma omp parallel
     {
         /* Per-thread state for MCG59. Must be odd for full period. */
-        uint64_t mcg_state = (uint64_t)(omp_get_thread_num() * 2 + 1);
+        uint64_t mcg_state = 1 + (uint64_t)omp_get_thread_num() * (1ULL << 54);
         double local_sum = 0.0;
 
         #pragma omp for nowait

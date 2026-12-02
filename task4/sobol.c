@@ -31,7 +31,7 @@ void sobol_init(void) {
     m[1] = 1;
     m[2] = 1;
     for (int k = 3; k <= SOBOL_MAX_BITS; k++) {
-        m[k] = (2u * m[k - 1]) ^ (5u * m[k - 2]);
+        m[k] = (2u * m[k - 1]) ^ ((m[k - 2] << 2) ^ m[k - 2]);
     }
 
     for (int j = 0; j < SOBOL_MAX_BITS; j++) {

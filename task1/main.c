@@ -52,7 +52,7 @@ int main(int argc, char *argv[]) {
 
     #pragma omp parallel
     {
-        unsigned seed = (unsigned)(omp_get_thread_num() + 1);
+        unsigned seed = 1 + (unsigned)omp_get_thread_num() * 500000000u;
 
         #pragma omp for reduction(+:total_hits)
         for (size_t i = 0; i < point_count; i++) {

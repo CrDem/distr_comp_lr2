@@ -58,7 +58,7 @@ $$z = \sqrt{-2 \cdot \ln u_1} \cdot \cos(2\pi \cdot u_2)$$
 ```c
 #pragma omp parallel
 {
-    uint64_t mcg_state = (omp_get_thread_num() * 2 + 1);  // MCG59 only
+    uint64_t mcg_state = 1 + tid * (1ULL << 54);  // MCG59 skip-ahead seed
     double local_sum = 0.0;    // private accumulator
 
     #pragma omp for nowait
@@ -79,7 +79,8 @@ $$z = \sqrt{-2 \cdot \ln u_1} \cdot \cos(2\pi \cdot u_2)$$
 - **Static scheduling** — thread $k$ gets iterations $[k \cdot N/T,\; (k+1) \cdot N/T)$.
 - **No arrays** — points consumed immediately; memory $O(1)$.
 - R2 and Sobol are **stateless** pure functions of $i$ — any thread can compute
-  any point independently. MCG59 uses per-thread private state.
+  any point independently. MCG59 uses per-thread private state with skip-ahead
+  seeding to decorrelate streams.
 
 | Aspect | MCG59 | R2 | Sobol |
 |--------|-------|----|-------|
@@ -89,107 +90,94 @@ $$z = \sqrt{-2 \cdot \ln u_1} \cdot \cos(2\pi \cdot u_2)$$
 
 ## Benchmarks
 
-**Hardware:** AMD Ryzen 7 9800X3D (8 cores), WSL2, GCC 13.3.0, `-O2 -fopenmp`
+**Hardware:** AMD Ryzen 7 9800X3D (8 cores, 16 logical processors), WSL2
+**Compiler:** GCC 13.3.0, `-O2 -fopenmp`
 **Test parameters:** $S_0 = 100$, $K = 100$, $r = 0.05$, $\sigma = 0.2$, $T = 1.0$ (at-the-money)
 **Analytical (BS) price:** 10.45058357
-**Methodology:** 1 warm-up + 5 measured runs per configuration
-**Date:** 30 November 2026
+**Date:** 2 December 2026
+
+Methodology: 1 warm-up + 5 measured runs per configuration.
+
+### Runtime vs threads
+
+![Time at N=100K](plots/time_N100000.png)
+
+At 100K points, all three generators run in under 5 ms — thread overhead
+dominates at small workloads and speedup is marginal.
+
+![Time at N=1M](plots/time_N1000000.png)
+
+At 1M points, Sobol's heavier per-point computation becomes visible
+(~4× slower than MCG59/R2), but all generators scale with threads.
+
+![Time at N=5M](plots/time_N5000000.png)
+
+At 5M points, the workload is large enough for clear scaling. Sobol
+on 1 thread takes 0.45 s vs MCG59 at 0.12 s — but Sobol achieves
+far better accuracy for the same N (see below).
+
+### Speedup at 5M points
+
+![Speedup at 5M](plots/speedup.png)
+
+| Generator | 8-thread speedup |
+|-----------|:---:|
+| MCG59 | $5.20\times$ |
+| R2 | $4.93\times$ |
+| Sobol | **$6.26\times$** |
+
+Sobol scales best because its heavier per-point workload ($\sim$16 XORs
+vs 1 multiplication) gives the OpenMP scheduler more work to amortize
+thread overhead.
 
 ### Accuracy convergence
 
-Absolute error $|\text{MC estimate} - \text{BS price}|$ vs $N$:
+![Error vs N](plots/error_vs_N.png)
 
-| N | MCG59 | R2 | Sobol |
-|---:|------:|----:|------:|
-| 1,000 | 1.05 | 0.14 | 0.22 |
-| 10,000 | 0.018 | 0.024 | 0.052 |
-| 50,000 | 0.155 | 0.0064 | **0.0024** |
-| 100,000 | 0.070 | 0.0032 | **$3.4 \cdot 10^{-4}$** |
-| 500,000 | 0.017 | 0.0091 | $9.3 \cdot 10^{-4}$ |
-| 1,000,000 | 0.0036 | 0.0065 | **$5.5 \cdot 10^{-5}$** |
-| 5,000,000 | 0.0031 | $9.0 \cdot 10^{-4}$ | $1.2 \cdot 10^{-4}$ |
-| 50,000,000 | $4.8 \cdot 10^{-4}$ | — | **$1.2 \cdot 10^{-5}$** |
+Reference lines show $O(1/\sqrt{N})$ (pseudo-random) and $O(1/N)$
+(quasi-random) convergence rates.
 
-### Runtime (mean of 5 runs, seconds)
+**Key observations:**
 
-**MCG59:**
+- **Sobol is consistently the most accurate.** At $N=100\text{K}$, Sobol
+  achieves $1.2 \cdot 10^{-3}$ error — already better than MCG59 at
+  $N=5\text{M}$ ($7.9 \cdot 10^{-3}$). At $N=5\text{M}$, Sobol gives
+  $2.8 \cdot 10^{-5}$ — three correct decimal digits.
+- **MCG59 fluctuates** — the error at 100K (0.062) is worse than at 10K
+  (0.032), a typical pseudo-random artifact.
+- **R2 converges better than MCG59** but slower than Sobol. At 5M it
+  reaches $9.0 \cdot 10^{-4}$, roughly $30\times$ worse than Sobol at
+  the same N.
 
-| n / threads | 1 | 2 | 4 | 8 |
-|---|---:|---:|---:|---:|
-| 10,000 | 0.0029 | 0.0027 | 0.0028 | 0.0030 |
-| 100,000 | 0.0051 | 0.0038 | 0.0035 | 0.0034 |
-| 500,000 | 0.0151 | 0.0090 | 0.0061 | 0.0052 |
-| 1,000,000 | 0.0276 | 0.0154 | 0.0102 | 0.0075 |
-| 5,000,000 | 0.1279 | 0.0678 | 0.0395 | 0.0235 |
+### Time-accuracy tradeoff
 
-**R2 (Kronecker):**
+![Tradeoff](plots/tradeoff.png)
 
-| n / threads | 1 | 2 | 4 | 8 |
-|---|---:|---:|---:|---:|
-| 10,000 | 0.0026 | 0.0027 | 0.0028 | 0.0029 |
-| 100,000 | 0.0047 | 0.0037 | 0.0034 | 0.0033 |
-| 500,000 | 0.0134 | 0.0080 | 0.0056 | 0.0050 |
-| 1,000,000 | 0.0243 | 0.0135 | 0.0087 | 0.0070 |
-| 5,000,000 | 0.1113 | 0.0580 | 0.0335 | 0.0222 |
-
-**Sobol:**
-
-| n / threads | 1 | 2 | 4 | 8 |
-|---|---:|---:|---:|---:|
-| 10,000 | 0.0033 | 0.0031 | 0.0029 | 0.0031 |
-| 100,000 | 0.0112 | 0.0072 | 0.0051 | 0.0044 |
-| 500,000 | 0.0471 | 0.0258 | 0.0150 | 0.0101 |
-| 1,000,000 | 0.0931 | 0.0501 | 0.0286 | 0.0168 |
-| 5,000,000 | 0.4666 | 0.2468 | 0.1262 | 0.0716 |
-
-### Speedup at 5 million points
-
-| Generator | 1 thread | $2\times$ | $4\times$ | $8\times$ |
-|-----------|--------:|---:|---:|---:|
-| MCG59 | 1.00 | 1.89 | 3.24 | **$5.44\times$** |
-| R2 | 1.00 | 1.92 | 3.32 | $5.02\times$ |
-| Sobol | 1.00 | 1.89 | 3.70 | **$6.52\times$** |
-
-### Reproducibility
-
-Same $N = 5{,}000{,}000$ across different thread counts:
-
-| Generator | t=1 | t=2 | t=4 | t=8 | Identical? |
-|-----------|--------------:|--------------:|--------------:|--------------:|:---:|
-| MCG59 | 10.42881256 | 10.45612559 | 10.43380997 | 10.40816738 | **No** |
-| R2 | 10.45965577 | 10.45965577 | 10.45965577 | 10.45965577 | **Yes** |
-| Sobol | 10.45151347 | 10.45151347 | 10.45151347 | 10.45151347 | **Yes** |
-
-MCG59 varies because per-thread PRNG state depends on how iterations are
-split. R2 and Sobol are pure functions of $i$ — always identical.
-
-### Time-accuracy tradeoff: error $< 10^{-4}$ on 8 threads
-
-| Generator | N needed | Time (8 thr) | Error |
-|-----------|---------:|------------:|------:|
-| MCG59 | ~50,000,000 | 0.24 s | $4.8 \cdot 10^{-4}$ |
-| R2 | ~5,000,000 | 0.022 s | $9.0 \cdot 10^{-4}$ |
-| **Sobol** | **~500,000** | **0.010 s** | **$9.3 \cdot 10^{-4}$** |
+Lower-left is better (less time, less error). Sobol dominates: it
+achieves error $\approx 10^{-5}$ in 0.07 s on 8 threads, while MCG59
+needs $\approx$0.02 s just to reach $10^{-2}$ error.
 
 ## Conclusions
 
-- **Sobol dominates in accuracy.** At $N=100\text{K}$, Sobol achieves
-  $3.4 \cdot 10^{-4}$ error — better than MCG59 at $50\text{M}$ ($4.8 \cdot 10^{-4}$).
-  That is **$500\times$ fewer points** for the same accuracy.
+- **Sobol dominates in accuracy.** The GF(2)-correct recurrence
+  (see `.CLARIFY.md`) produces proper low-discrepancy samples that
+  converge at $\sim O(1/N)$ vs $O(1/\sqrt{N})$ for pseudo-random.
+  At $N=5\text{M}$, Sobol's error ($2.8 \cdot 10^{-5}$) is
+  $\sim 280\times$ better than MCG59 at the same N.
 
-- **MCG59 fluctuates** (pseudo-random noise). R2 and Sobol converge monotonically.
+- **The cost is generator speed.** Our bit-loop Sobol spends $\sim$81%
+  of runtime on uniform generation vs $\sim$12% for MCG59/R2.
+  An incremental variant using `__builtin_ctzll` would replace the
+  per-point loop with a single XOR, matching R2 speed.
 
-- **The cost of Sobol's accuracy is generator speed.** The bit-loop
-  implementation spends ~81% of runtime on uniform generation vs ~12%
-  for MCG59/R2. An **incremental variant** using `__builtin_ctzll` would
-  reduce this to a single XOR per point, matching R2 speed while keeping
-  Sobol's accuracy.
+- **All three scale well with OpenMP.** Speedups of $4.9\text{--}6.3\times$
+  on 8 threads at 5M points. Sobol achieves the best speedup because
+  heavier per-point work better amortizes thread overhead.
 
-- **All three scale well with OpenMP.** Speedups of $5.0\text{--}6.5\times$
-  on 8 threads at 5M points. Sobol achieves the best speedup ($6.52\times$)
-  because its heavier workload better amortizes thread overhead.
+- **Stateless generators simplify parallel code.** R2 and Sobol are
+  pure functions of $i$ — no shared state, reproducible across thread
+  counts. MCG59 uses per-thread state with skip-ahead seeds to
+  decorrelate per-thread streams.
 
-Raw data: [`benchmark.csv`](benchmark.csv). Benchmark script: [`benchmark.py`](benchmark.py).
-
-More detail on the Black-Scholes model, generator internals, and the incremental
-Sobol optimization: [.CLARIFY.md](.CLARIFY.md)
+Raw data: [`benchmark.csv`](benchmark.csv). Plotting: [`python plot.py`](plot.py).
+More detail: [.CLARIFY.md](.CLARIFY.md).
